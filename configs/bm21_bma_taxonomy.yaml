@@ -1,0 +1,133 @@
+# ============================================================
+# HemaPath Interpreter v2.0 — BM21 Bone Marrow Aspirate Taxonomy
+# Used by DINOBloom-based BMA differential classifier (Tier 2-4).
+# 21-class extended Matek BM21 taxonomy aligned with BSH/ICSH.
+# ============================================================
+
+taxonomy: bm21_matek_extended
+version: 2.0.0
+
+classes:
+
+  # --- Erythroid lineage ---
+  - id: 0
+    code: PROERY
+    name: Proerythroblast
+    lineage: erythroid
+  - id: 1
+    code: BASERY
+    name: Basophilic erythroblast
+    lineage: erythroid
+  - id: 2
+    code: POLYERY
+    name: Polychromatic erythroblast
+    lineage: erythroid
+  - id: 3
+    code: OXYERY
+    name: Orthochromatic erythroblast
+    lineage: erythroid
+
+  # --- Myeloid immature ---
+  - id: 4
+    code: MYBLAST
+    name: Myeloblast
+    lineage: myeloid_immature
+  - id: 5
+    code: PROMY
+    name: Promyelocyte (normal)
+    lineage: myeloid_immature
+  - id: 6
+    code: ABN_PROMY
+    name: Abnormal promyelocyte (APL-type)
+    lineage: myeloid_immature
+    urgent: true
+    urgent_flag: apl_suspected
+  - id: 7
+    code: MYELOCYTE
+    name: Myelocyte
+    lineage: myeloid_immature
+  - id: 8
+    code: METAMYELO
+    name: Metamyelocyte
+    lineage: myeloid_immature
+
+  # --- Myeloid mature ---
+  - id: 9
+    code: BAND
+    name: Band neutrophil
+    lineage: myeloid_mature
+  - id: 10
+    code: SEG
+    name: Segmented neutrophil
+    lineage: myeloid_mature
+  - id: 11
+    code: EOS
+    name: Eosinophil / precursor
+    lineage: myeloid_mature
+  - id: 12
+    code: BASO
+    name: Basophil / mast cell
+    lineage: myeloid_mature
+
+  # --- Monocytic ---
+  - id: 13
+    code: MONOBLAST
+    name: Monoblast / promonocyte
+    lineage: monocytic
+  - id: 14
+    code: MONO
+    name: Monocyte
+    lineage: monocytic
+
+  # --- Lymphoid ---
+  - id: 15
+    code: LYMPH
+    name: Lymphocyte (small)
+    lineage: lymphoid
+  - id: 16
+    code: LYMPHBLAST
+    name: Lymphoblast
+    lineage: lymphoid
+    urgent: true
+  - id: 17
+    code: PLASMA
+    name: Plasma cell
+    lineage: plasma
+    notes: ">10% of marrow suggests plasma cell neoplasm"
+  - id: 18
+    code: HAIRY
+    name: Hairy cell
+    lineage: lymphoid
+
+  # --- Megakaryocytic ---
+  - id: 19
+    code: MEGA
+    name: Megakaryocyte (any stage)
+    lineage: megakaryocytic
+    notes: "Assess number, ploidy, clustering, dysplasia separately."
+
+  # --- Other ---
+  - id: 20
+    code: OTHER
+    name: Other / unidentified
+    lineage: other
+
+# ============================================================
+# Lineage groupings + M:E ratio calculation
+# ============================================================
+groups:
+  myeloid: [MYBLAST, PROMY, ABN_PROMY, MYELOCYTE, METAMYELO, BAND, SEG, EOS, BASO]
+  erythroid: [PROERY, BASERY, POLYERY, OXYERY]
+  monocytic: [MONOBLAST, MONO]
+  lymphoid: [LYMPH, LYMPHBLAST, PLASMA, HAIRY]
+  blasts_combined: [MYBLAST, MONOBLAST, LYMPHBLAST, ABN_PROMY]  # for blast count
+
+# ============================================================
+# Reporting
+# ============================================================
+report_total_cells: 500
+minimum_cells_for_diff: 200
+blast_threshold_warning: 0.05       # ≥5% blasts → warning
+blast_threshold_leukaemia: 0.20     # ≥20% → AML by WHO 2022
+me_ratio_normal_range: [1.5, 4.0]
+plasma_cell_abnormal_threshold: 0.10

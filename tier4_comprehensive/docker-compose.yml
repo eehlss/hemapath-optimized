@@ -1,0 +1,232 @@
+# ============================================================
+# HemaPath Interpreter v2.0 — Tier 4 Comprehensive Centre
+# docker-compose.yml — SINGLE-NODE REFERENCE BUILD
+# ============================================================
+# This Compose file targets a single high-end workstation
+# (e.g. 1x H100 + 2x L40S, 512 GB RAM). For production KAMC-
+# class deployment, use the Kubernetes manifests in k8s/ and
+# the Helm chart in helm/ instead.
+# ============================================================
+
+x-common-env: &common-env
+  SITE_ID: ${SITE_ID:-kamc-riyadh}
+  SITE_NAME: ${SITE_NAME:-King Abdulaziz Medical City}
+  TZ: ${SITE_TIMEZONE:-Asia/Riyadh}
+  DEPLOYMENT_TIER: "4"
+  HEMAPATH_DEID_STRICT: "true"
+  HEMAPATH_DEID_SALT: ${HEMAPATH_DEID_SALT}
+
+services:
+
+  # ==========================================================
+  # Application
+  # ==========================================================
+  backend:
+    image: ghcr.io/eehlss/hemapath-backend:2.0
+    restart: unless-stopped
+    environment:
+      <<: *common-env
+      DATABASE_URL: postgresql://hemapath:${POSTGRES_PASSWORD}@postgres:5432/hemapath
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
+      FHIR_SERVER_URL: ${FHIR_SERVER_URL:-http://hapi-fhir:8080/fhir}
+      INFERENCE_URL: http://inference-gpu:9100
+      NGS_VARIANT_URL: http://ngs-variant:9200
+      JWT_SECRET: ${JWT_SECRET}
+    depends_on: [postgres, redis, minio, inference-gpu]
+    ports: ["8080:8080"]
+    volumes:
+      - ./logs/backend:/var/log/hemapath
+    deploy:
+      resources:
+        limits: { cpus: "8", memory: 16G }
+
+  frontend:
+    image: ghcr.io/eehlss/hemapath-frontend:2.0
+    restart: unless-stopped
+    environment:
+      API_BASE: http://backend:8080
+    depends_on: [backend]
+    ports: ["443:8443"]
+    volumes:
+      - ./certs:/certs:ro
+
+  celery-worker:
+    image: ghcr.io/eehlss/hemapath-backend:2.0
+    restart: unless-stopped
+    command: celery -A hemapath.tasks worker -Q wsi,heavy,default,ngs --concurrency=8
+    environment:
+      <<: *common-env
+      DATABASE_URL: postgresql://hemapath:${POSTGRES_PASSWORD}@postgres:5432/hemapath
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      INFERENCE_URL: http://inference-gpu:9100
+    depends_on: [backend, redis, inference-gpu]
+    deploy:
+      replicas: 4
+      resources:
+        limits: { cpus: "8", memory: 32G }
+
+  # ==========================================================
+  # GPU inference (primary VLM + TRIDENT encoders)
+  # ==========================================================
+  inference-gpu:
+    image: ghcr.io/eehlss/hemapath-inference:2.0
+    restart: unless-stopped
+    runtime: nvidia
+    environment:
+      <<: *common-env
+      HEMAPATH_PATCH_ENCODER: ${HEMAPATH_PATCH_ENCODER:-uni_v2}
+      HEMAPATH_SLIDE_ENCODER: ${HEMAPATH_SLIDE_ENCODER:-titan}
+      HEMAPATH_LOCAL_VLM: ${HEMAPATH_LOCAL_VLM:-qwen2_5_vl_72b}
+      CUDA_VISIBLE_DEVICES: ${CUDA_VISIBLE_DEVICES:-0,1,2}
+      TORCH_COMPILE: "1"
+      FP16: "1"
+    volumes:
+      - ./models:/models:ro
+      - ./cache/patches:/cache/patches
+    ports: ["9100:9100"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              capabilities: [gpu]
+              count: all
+
+  # ==========================================================
+  # NGS + AI variant interpretation
+  # ==========================================================
+  ngs-variant:
+    image: ghcr.io/eehlss/hemapath-ngs-variant:2.0
+    restart: unless-stopped
+    environment:
+      <<: *common-env
+      CLINVAR_PATH: /data/clinvar
+      COSMIC_PATH: /data/cosmic
+      CIVIC_PATH: /data/civic
+      ONCOKB_TOKEN: ${ONCOKB_TOKEN}
+      DATABASE_URL: postgresql://hemapath:${POSTGRES_PASSWORD}@postgres:5432/hemapath
+    volumes:
+      - ./data/variant-kb:/data:ro
+      - ./ngs-runs:/runs
+    ports: ["9200:9200"]
+    deploy:
+      resources:
+        limits: { cpus: "16", memory: 64G }
+
+  # ==========================================================
+  # Federated-learning coordinator (FL-0)
+  # ==========================================================
+  fl-coordinator:
+    image: ghcr.io/eehlss/hemapath-fl-coordinator:2.0
+    profiles: ["fl-coordinator"]
+    restart: unless-stopped
+    environment:
+      <<: *common-env
+      FL_STRATEGY: ${FL_STRATEGY:-fedperLoRA}
+      FL_ROUND_INTERVAL_HOURS: ${FL_ROUND_INTERVAL_HOURS:-168}
+      FL_DP_EPSILON: ${FL_DP_EPSILON:-8}
+      FL_DP_DELTA: ${FL_DP_DELTA:-1e-5}
+      FL_SECURE_AGG: "true"
+      MODEL_REGISTRY_URL: oci://ghcr.io/eehlss/fl-checkpoints
+    ports: ["8443:8443"]
+    volumes:
+      - ./certs/fl:/certs:ro
+      - ./fl-state:/state
+
+  # ==========================================================
+  # Data layer
+  # ==========================================================
+  postgres:
+    image: timescale/timescaledb-ha:pg16-all
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-hemapath}
+      POSTGRES_USER: ${POSTGRES_USER:-hemapath}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./backups/postgres:/backups
+    deploy:
+      resources:
+        limits: { cpus: "8", memory: 32G }
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: >
+      redis-server --requirepass ${REDIS_PASSWORD}
+                   --maxmemory 8gb --maxmemory-policy allkeys-lru
+    volumes: [redisdata:/data]
+
+  minio:
+    image: minio/minio:latest
+    restart: unless-stopped
+    command: server --console-address ":9001" /data
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    ports: ["9000:9000", "9001:9001"]
+    volumes: [miniodata:/data]
+
+  # ==========================================================
+  # FHIR + integration
+  # ==========================================================
+  hapi-fhir:
+    image: hapiproject/hapi:v7.4.0
+    restart: unless-stopped
+    environment:
+      spring.datasource.url: jdbc:postgresql://postgres:5432/hemapath_fhir
+      spring.datasource.username: ${POSTGRES_USER:-hemapath}
+      spring.datasource.password: ${POSTGRES_PASSWORD}
+      hapi.fhir.fhir_version: R4
+      hapi.fhir.reuse_cached_search_results_millis: "60000"
+    ports: ["8088:8080"]
+
+  n8n:
+    image: n8nio/n8n:latest
+    restart: unless-stopped
+    environment:
+      N8N_HOST: 0.0.0.0
+      GENERIC_TIMEZONE: ${SITE_TIMEZONE:-Asia/Riyadh}
+      WEBHOOK_URL: https://automation.${SITE_DOMAIN:-kamc.med.sa}/
+    ports: ["5678:5678"]
+    volumes: [n8n_data:/home/node/.n8n]
+
+  # ==========================================================
+  # Observability
+  # ==========================================================
+  prometheus:
+    image: prom/prometheus:latest
+    restart: unless-stopped
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports: ["9090:9090"]
+
+  grafana:
+    image: grafana/grafana-oss:latest
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-changeme}
+    volumes: [grafana_data:/var/lib/grafana]
+    ports: ["3000:3000"]
+
+  loki:
+    image: grafana/loki:latest
+    restart: unless-stopped
+    command: -config.file=/etc/loki/config.yml
+    volumes:
+      - ./observability/loki.yml:/etc/loki/config.yml:ro
+      - loki_data:/loki
+
+volumes:
+  pgdata:
+  redisdata:
+  miniodata:
+  n8n_data:
+  prometheus_data:
+  grafana_data:
+  loki_data:

@@ -1,0 +1,148 @@
+{
+  "resourceType": "StructureDefinition",
+  "url": "https://fhir.eehlss.org/StructureDefinition/hemapath-DiagnosticReport",
+  "version": "2.0.0",
+  "name": "HemaPathDiagnosticReport",
+  "title": "HemaPath Interpreter Diagnostic Report",
+  "status": "active",
+  "publisher": "EEHLSS / Alafia AI",
+  "description": "FHIR R4 DiagnosticReport profile for hematopathology AI interpretations produced by HemaPath Interpreter v2.0. Supports PBS/PBF, BMA aspirate, bone marrow trephine biopsy, and lymph node histology. Conformant across Tiers 1-4.",
+  "fhirVersion": "4.0.1",
+  "kind": "resource",
+  "abstract": false,
+  "type": "DiagnosticReport",
+  "baseDefinition": "http://hl7.org/fhir/StructureDefinition/DiagnosticReport",
+  "derivation": "constraint",
+  "differential": {
+    "element": [
+      {
+        "id": "DiagnosticReport",
+        "path": "DiagnosticReport",
+        "short": "HemaPath AI-assisted hematopathology report",
+        "mustSupport": true
+      },
+      {
+        "id": "DiagnosticReport.identifier",
+        "path": "DiagnosticReport.identifier",
+        "min": 1,
+        "mustSupport": true
+      },
+      {
+        "id": "DiagnosticReport.identifier.system",
+        "path": "DiagnosticReport.identifier.system",
+        "fixedUri": "https://fhir.eehlss.org/id/hemapath-report"
+      },
+      {
+        "id": "DiagnosticReport.status",
+        "path": "DiagnosticReport.status",
+        "short": "draft | preliminary | final | amended — always 'preliminary' at AI-emit time",
+        "binding": {
+          "strength": "required",
+          "valueSet": "http://hl7.org/fhir/ValueSet/diagnostic-report-status"
+        }
+      },
+      {
+        "id": "DiagnosticReport.category",
+        "path": "DiagnosticReport.category",
+        "min": 1,
+        "mustSupport": true,
+        "fixedCoding": {
+          "system": "http://terminology.hl7.org/CodeSystem/v2-0074",
+          "code": "HM",
+          "display": "Hematology"
+        }
+      },
+      {
+        "id": "DiagnosticReport.code",
+        "path": "DiagnosticReport.code",
+        "short": "LOINC code for specific hematology report type",
+        "binding": {
+          "strength": "extensible",
+          "valueSet": "https://fhir.eehlss.org/ValueSet/hemapath-report-codes"
+        }
+      },
+      {
+        "id": "DiagnosticReport.subject",
+        "path": "DiagnosticReport.subject",
+        "min": 1,
+        "type": [{"code": "Reference", "targetProfile": ["http://hl7.org/fhir/StructureDefinition/Patient"]}],
+        "mustSupport": true
+      },
+      {
+        "id": "DiagnosticReport.performer",
+        "path": "DiagnosticReport.performer",
+        "short": "The AI system (Device) that produced the draft, plus any validating human hematopathologist (Practitioner)",
+        "min": 1,
+        "mustSupport": true
+      },
+      {
+        "id": "DiagnosticReport.result",
+        "path": "DiagnosticReport.result",
+        "short": "References to Observation resources (WBC differential, blast count, morphology flags, urgent flags)",
+        "mustSupport": true
+      },
+      {
+        "id": "DiagnosticReport.media",
+        "path": "DiagnosticReport.media",
+        "short": "Representative field-of-view images or WSI thumbnails with AI overlays",
+        "mustSupport": true
+      },
+      {
+        "id": "DiagnosticReport.conclusion",
+        "path": "DiagnosticReport.conclusion",
+        "short": "Human-readable narrative synthesis. Must state tier of origin and AI-draft status.",
+        "min": 1,
+        "mustSupport": true
+      },
+      {
+        "id": "DiagnosticReport.conclusionCode",
+        "path": "DiagnosticReport.conclusionCode",
+        "short": "WHO 2022 + ICC 2022 classification codes where applicable",
+        "binding": {
+          "strength": "extensible",
+          "valueSet": "https://fhir.eehlss.org/ValueSet/who2022-hematolymphoid"
+        }
+      },
+      {
+        "id": "DiagnosticReport.extension:hemapathTier",
+        "path": "DiagnosticReport.extension",
+        "sliceName": "hemapathTier",
+        "short": "Tier 1/2/3/4 that produced the report",
+        "type": [{"code": "Extension", "profile": ["https://fhir.eehlss.org/StructureDefinition/hemapath-tier"]}],
+        "min": 1,
+        "max": "1",
+        "mustSupport": true
+      },
+      {
+        "id": "DiagnosticReport.extension:urgentFlag",
+        "path": "DiagnosticReport.extension",
+        "sliceName": "urgentFlag",
+        "short": "APL suspected | blast crisis | severe malaria | TMA/TTP suspected | severe anaemia",
+        "type": [{"code": "Extension", "profile": ["https://fhir.eehlss.org/StructureDefinition/hemapath-urgent-flag"]}],
+        "min": 0,
+        "max": "*",
+        "mustSupport": true
+      },
+      {
+        "id": "DiagnosticReport.extension:aiConfidence",
+        "path": "DiagnosticReport.extension",
+        "sliceName": "aiConfidence",
+        "short": "AI confidence score (0.0-1.0) and calibration bin",
+        "type": [{"code": "Extension", "profile": ["https://fhir.eehlss.org/StructureDefinition/hemapath-ai-confidence"]}],
+        "min": 1,
+        "max": "1",
+        "mustSupport": true
+      },
+      {
+        "id": "DiagnosticReport.extension:qcStatus",
+        "path": "DiagnosticReport.extension",
+        "sliceName": "qcStatus",
+        "short": "Image QC gate result (pass | warn | fail)",
+        "type": [{"code": "Extension", "profile": ["https://fhir.eehlss.org/StructureDefinition/hemapath-qc-status"]}],
+        "min": 1,
+        "max": "1",
+        "mustSupport": true
+      }
+    ]
+  }
+}

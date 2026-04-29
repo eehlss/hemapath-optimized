@@ -1,0 +1,145 @@
+# ============================================================
+# HemaPath Interpreter v2.0 — Munich LML 18-class WBC taxonomy
+# Used by DINOBloom classifier head across all tiers.
+# Reference: MLL Munich Leukemia Laboratory extended PBF taxonomy
+# used in DinoBloom (MICCAI 2024) and downstream classifiers.
+# ============================================================
+
+taxonomy: munich_lml_18
+version: 2.0.0
+
+classes:
+
+  # --- Myeloid lineage, maturing ---
+  - id: 0
+    code: BLA
+    name: Blast
+    lineage: myeloid_immature
+    normal_pbf_pct_max: 0.0
+    notes: "Any blast in PB is abnormal; trigger blast-crisis flag if ≥20%."
+
+  - id: 1
+    code: PMY
+    name: Promyelocyte
+    lineage: myeloid_immature
+    normal_pbf_pct_max: 0.0
+    notes: "Abnormal in PB unless atypical promyelocytes + faggot cells → suspect APL."
+
+  - id: 2
+    code: MYE
+    name: Myelocyte
+    lineage: myeloid_immature
+    normal_pbf_pct_max: 0.0
+
+  - id: 3
+    code: META
+    name: Metamyelocyte
+    lineage: myeloid_immature
+    normal_pbf_pct_max: 0.0
+
+  - id: 4
+    code: BAND
+    name: Band neutrophil
+    lineage: myeloid_mature
+    normal_pbf_pct_range: [0.0, 0.05]
+
+  - id: 5
+    code: SEG
+    name: Segmented neutrophil
+    lineage: myeloid_mature
+    normal_pbf_pct_range: [0.40, 0.70]
+
+  - id: 6
+    code: EOS
+    name: Eosinophil
+    lineage: myeloid_mature
+    normal_pbf_pct_range: [0.01, 0.05]
+
+  - id: 7
+    code: BASO
+    name: Basophil
+    lineage: myeloid_mature
+    normal_pbf_pct_range: [0.00, 0.02]
+
+  # --- Monocyte lineage ---
+  - id: 8
+    code: MONO
+    name: Monocyte
+    lineage: monocytic
+    normal_pbf_pct_range: [0.02, 0.10]
+
+  # --- Lymphoid lineage ---
+  - id: 9
+    code: LYM
+    name: Lymphocyte
+    lineage: lymphoid
+    normal_pbf_pct_range: [0.20, 0.45]
+
+  - id: 10
+    code: LGL
+    name: Large granular lymphocyte
+    lineage: lymphoid
+    normal_pbf_pct_range: [0.00, 0.08]
+
+  - id: 11
+    code: REACT_LYM
+    name: Reactive / atypical lymphocyte
+    lineage: lymphoid
+    notes: "Seen in viral infection (EBV, CMV), post-vaccination."
+
+  - id: 12
+    code: PLASM
+    name: Plasma cell / plasmacytoid lymphocyte
+    lineage: lymphoid
+    normal_pbf_pct_max: 0.02
+
+  # --- Abnormal / lineage-specific morphology ---
+  - id: 13
+    code: ABN_PMY
+    name: Abnormal promyelocyte (APL-type)
+    lineage: myeloid_immature
+    urgent: true
+    urgent_flag: apl_suspected
+    notes: "Bilobed/convoluted nucleus, heavy granulation, faggot cells."
+
+  - id: 14
+    code: FAGGOT
+    name: Faggot cell
+    lineage: myeloid_immature
+    urgent: true
+    urgent_flag: apl_suspected
+    notes: "Bundles of Auer rods — pathognomonic for APL."
+
+  - id: 15
+    code: SMUDGE
+    name: Smudge cell / basket cell
+    lineage: lymphoid
+    notes: "Suggestive of CLL when abundant."
+
+  - id: 16
+    code: HAIRY
+    name: Hairy cell
+    lineage: lymphoid
+    notes: "Circumferential cytoplasmic projections — hairy cell leukaemia."
+
+  - id: 17
+    code: UNID
+    name: Unidentified / out-of-distribution
+    notes: "Force a human review if fraction >5%."
+
+# ============================================================
+# Lineage groupings (used for differential calculation)
+# ============================================================
+lineage_groups:
+  myeloid_immature: [BLA, PMY, MYE, META, ABN_PMY, FAGGOT]
+  myeloid_mature:   [BAND, SEG, EOS, BASO]
+  monocytic:        [MONO]
+  lymphoid:         [LYM, LGL, REACT_LYM, PLASM, SMUDGE, HAIRY]
+  uncategorised:    [UNID]
+
+# ============================================================
+# Diff reporting
+# ============================================================
+report_total_cells: 100         # default 100-cell diff; Tier 3-4 run 500-cell
+minimum_cells_for_diff: 50
+ood_rejection_fraction: 0.15    # if >15% UNID → force human review

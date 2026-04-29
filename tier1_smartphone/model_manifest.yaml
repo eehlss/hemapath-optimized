@@ -1,0 +1,179 @@
+# HemaPath Tier 1 — Model Manifest (Android APK bundle)
+#
+# These are the on-device model weights bundled in the release APK.
+# Total footprint ~95 MB. All INT8 quantised for NPU/Edge TPU inference.
+#
+# Sourced from:
+#  - DINOBloom-S: github.com/marrlab/DinoBloom (MIT) — zenodo mirror
+#  - YOLO26-n:    github.com/ultralytics/ultralytics (AGPL v3)
+#  - RedDino-S:   github.com/EEHLSS/reddino-hema (Apache-2.0 fork)
+#  - EfficientDet-Lite4: TF Hub (Apache-2.0)
+#  - Gemma-3-1B:  huggingface.co/google/gemma-3-1b-it (Gemma Terms of Use)
+
+manifest:
+  version: "2.0"
+  schema: "eehlss.hemapath.tier1.v1"
+  total_size_mb: 95
+
+models:
+
+  - name: qc_gate
+    file: models/qc_gate_mnv3_int8.tflite
+    task: image_quality_assessment
+    architecture: MobileNetV3-small
+    input_size: [224, 224, 3]
+    output: [focus, staining, preparation, resolution]
+    quantization: int8
+    size_mb: 2.5
+    backend: nnapi     # falls back to CPU if NPU unavailable
+
+  - name: cell_detector
+    file: models/yolo26n_hema_int8.tflite
+    task: cell_detection
+    architecture: YOLO26-nano
+    input_size: [640, 640, 3]
+    output_classes: [wbc, rbc, platelet, parasite]
+    quantization: int8
+    size_mb: 6.8
+    backend: nnapi
+
+  - name: wbc_classifier
+    file: models/dinobloom_s_int8.tflite
+    task: wbc_classification
+    architecture: DINOBloom-S (ViT-S/14)
+    parameters: 22M
+    input_size: [224, 224, 3]
+    output_classes: 18    # Munich LML taxonomy
+    output_labels:
+      - basophil
+      - eosinophil
+      - erythroblast
+      - immature_granulocyte
+      - lymphocyte
+      - lymphocyte_atypical
+      - metamyelocyte
+      - monocyte
+      - myelocyte
+      - myeloblast
+      - neutrophil_band
+      - neutrophil_segmented
+      - plasma_cell
+      - promyelocyte
+      - promyelocyte_hypergranular     # APL flag source
+      - smudge_cell
+      - artefact
+      - other
+    quantization: int8
+    size_mb: 24
+    backend: nnapi
+
+  - name: rbc_classifier
+    file: models/reddino_s_int8.tflite
+    task: rbc_morphology
+    architecture: RedDino-S (DINOv2 ViT-S)
+    input_size: [128, 128, 3]
+    output_classes: 12
+    output_labels:
+      - normocyte
+      - microcyte
+      - macrocyte
+      - spherocyte
+      - target_cell
+      - sickle_cell
+      - elliptocyte
+      - schistocyte
+      - acanthocyte
+      - dacrocyte
+      - stomatocyte
+      - nucleated_rbc
+    quantization: int8
+    size_mb: 12
+    backend: nnapi
+
+  - name: parasite_detector
+    file: models/efficientdet_lite4_malaria_int8.tflite
+    task: plasmodium_detection
+    architecture: EfficientDet-Lite4
+    input_size: [640, 640, 3]
+    output_classes:
+      - p_falciparum_ring
+      - p_falciparum_trophozoite
+      - p_falciparum_schizont
+      - p_falciparum_gametocyte
+      - p_vivax_ring
+      - p_vivax_trophozoite
+      - p_vivax_schizont
+      - p_vivax_gametocyte
+      - artefact
+    quantization: int8
+    size_mb: 8
+    backend: nnapi
+
+  - name: reporter_llm
+    file: models/gemma3_1b_q4_k_m.gguf
+    task: report_generation
+    architecture: Gemma-3-1B-it (instruct)
+    parameters: 1B
+    quantization: q4_k_m       # ~650 MB -> fits in phone RAM with OS
+    context_window: 4096
+    size_mb: 650
+    backend: llama.cpp + Vulkan (Adreno/Mali) / NEON fallback
+    prompt_template: |
+      System: You are HemaPath Tier 1. Generate a concise blood-film
+      report from the structured findings below. Use WHO 2022 terminology.
+      Emit urgent flags prominently if present.
+      Findings:
+      {findings_json}
+      Report:
+
+on_device_pipeline:
+  sequence:
+    - qc_gate
+    - cell_detector             # produces bounding boxes
+    - wbc_classifier            # per-WBC crop
+    - rbc_classifier            # per-RBC crop (subsample 500)
+    - parasite_detector         # parallel
+    - aggregator                # tallies counts, thresholds flags
+    - reporter_llm              # renders narrative
+  total_latency_p50_ms: 2800    # Pixel 6a baseline
+  total_latency_p95_ms: 8000    # Tecno Camon 30 (mid-range Mediatek)
+
+flags_logic:
+  apl_suspected:
+    condition: >
+      promyelocyte_hypergranular_count > 10
+      OR faggot_cells_detected
+  blast_crisis:
+    condition: >
+      (myeloblasts + lymphoblasts + monoblasts) / total_wbc >= 0.20
+  severe_malaria:
+    condition: >
+      p_falciparum_parasitaemia > 0.05
+      OR p_falciparum_schizonts > 0
+  severe_anaemia:
+    condition: >
+      estimated_hb_from_pbf < 5.0
+  tma_ttp:
+    condition: >
+      schistocytes_per_hpf > 2
+      AND platelet_assessment == 'severe_thrombocytopenia'
+
+fhir_lite_emitter:
+  profile: "eehlss.hemapath.tier1.DiagnosticReport"
+  output_format: json
+  fields:
+    - resourceType
+    - id
+    - status
+    - category
+    - code
+    - subject
+    - effectiveDateTime
+    - performer
+    - result              # array of Observations (differential, flags)
+    - conclusion          # narrative report text
+    - presentedForm       # base64 PDF snapshot
+  whatsapp_share:
+    enabled: true
+    uses_android_share_intent: true
+    no_telemetry: true

@@ -1,0 +1,188 @@
+# =============================================================================
+# HemaPath Tier 2 — Docker Compose Stack
+# Secondary Hospital Workstation (Jetson Orin Nano or x86 workstation)
+# =============================================================================
+#
+# Services:
+#   - backend:    FastAPI + inference orchestration
+#   - frontend:   Vue 3 web UI
+#   - postgres:   Case + patient state
+#   - redis:      Inference queue + session cache
+#   - minio:      Optional S3-compatible image store (toggle with profile 'storage')
+#   - n8n:        Workflow automation (WhatsApp urgent alerts)
+#
+# Start:  docker compose up -d
+# Stop:   docker compose down
+# Logs:   docker compose logs -f <service>
+# =============================================================================
+
+version: "3.9"
+
+networks:
+  hemapath:
+    driver: bridge
+
+volumes:
+  pg_data:
+  redis_data:
+  minio_data:
+  n8n_data:
+  model_cache:
+
+services:
+
+  # --------------------------------------------------------------------------
+  # Inference backend — FastAPI + detectors + VLM
+  # --------------------------------------------------------------------------
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: eehlss/hemapath-backend:2.0
+    container_name: hemapath-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    environment:
+      - HEMAPATH_TIER=2
+      - HEMAPATH_VLM_BACKEND=${HEMAPATH_VLM_BACKEND:-medgemma3_4b}
+      - DATABASE_URL=postgresql://hemapath:${POSTGRES_PASSWORD:-changeme}@postgres:5432/hemapath
+      - REDIS_URL=redis://redis:6379/0
+      - FHIR_SERVER_URL=${FHIR_SERVER_URL:-http://localhost:8090/fhir}
+      - FHIR_AUTH_TOKEN=${FHIR_AUTH_TOKEN:-}
+      - N8N_WEBHOOK_URL=http://n8n:5678/webhook/urgent
+      - OPENVINO_DEVICE=${OPENVINO_DEVICE:-CPU}
+      - LLAMA_CPP_DEVICE=${LLAMA_CPP_DEVICE:-auto}
+    volumes:
+      - model_cache:/opt/hemapath/models
+      - ./data/cases:/data/cases
+      - ./data/reports:/data/reports
+    ports:
+      - "8080:8080"
+    networks: [hemapath]
+    runtime: ${DOCKER_RUNTIME:-runc}   # set to 'nvidia' on Jetson
+    deploy:
+      resources:
+        limits:
+          memory: 6g
+        reservations:
+          memory: 3g
+
+  # --------------------------------------------------------------------------
+  # Web UI — Vue 3 / Vite built artefact, served by Caddy
+  # --------------------------------------------------------------------------
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    image: eehlss/hemapath-frontend:2.0
+    container_name: hemapath-frontend
+    restart: unless-stopped
+    depends_on: [backend]
+    ports:
+      - "8081:80"
+    networks: [hemapath]
+    environment:
+      - VITE_API_BASE=http://backend:8080
+
+  # --------------------------------------------------------------------------
+  # Postgres — case/patient state
+  # --------------------------------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    container_name: hemapath-postgres
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=hemapath
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-changeme}
+      - POSTGRES_DB=hemapath
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hemapath"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [hemapath]
+    # No port exposure by default; keep DB internal
+
+  # --------------------------------------------------------------------------
+  # Redis — inference queue + session cache
+  # --------------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    container_name: hemapath-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    networks: [hemapath]
+
+  # --------------------------------------------------------------------------
+  # MinIO — optional S3-compatible image store (for WSI tiles)
+  # Enable with:  docker compose --profile storage up -d
+  # --------------------------------------------------------------------------
+  minio:
+    image: minio/minio:latest
+    container_name: hemapath-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      - MINIO_ROOT_USER=${MINIO_ROOT_USER:-hemapath}
+      - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD:-changeme123}
+    volumes:
+      - minio_data:/data
+    ports:
+      - "9000:9000"   # API
+      - "9001:9001"   # Console
+    networks: [hemapath]
+    profiles: [storage]
+
+  # --------------------------------------------------------------------------
+  # n8n — workflow automation for WhatsApp urgent alerts
+  # --------------------------------------------------------------------------
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: hemapath-n8n
+    restart: unless-stopped
+    environment:
+      - N8N_HOST=${N8N_HOST:-localhost}
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=http
+      - WEBHOOK_URL=http://n8n:5678/
+      - GENERIC_TIMEZONE=${TZ:-Africa/Lagos}
+      - TZ=${TZ:-Africa/Lagos}
+      - N8N_BASIC_AUTH_ACTIVE=true
+      - N8N_BASIC_AUTH_USER=${N8N_USER:-admin}
+      - N8N_BASIC_AUTH_PASSWORD=${N8N_PASSWORD:-changeme}
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./n8n/workflows:/workflows
+    ports:
+      - "5678:5678"
+    networks: [hemapath]
+
+  # --------------------------------------------------------------------------
+  # FHIR-lite server (optional) — HAPI FHIR R4 if user has no LIS FHIR endpoint
+  # Enable with:  docker compose --profile fhir up -d
+  # --------------------------------------------------------------------------
+  hapi-fhir:
+    image: hapiproject/hapi:latest
+    container_name: hemapath-hapi-fhir
+    restart: unless-stopped
+    environment:
+      - spring.datasource.url=jdbc:postgresql://postgres:5432/hapi
+      - spring.datasource.username=hemapath
+      - spring.datasource.password=${POSTGRES_PASSWORD:-changeme}
+      - spring.datasource.driverClassName=org.postgresql.Driver
+      - hapi.fhir.fhir_version=R4
+    ports:
+      - "8090:8080"
+    networks: [hemapath]
+    profiles: [fhir]
+    depends_on:
+      postgres:
+        condition: service_healthy

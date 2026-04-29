@@ -1,0 +1,94 @@
+{
+  "resourceType": "DiagnosticReport",
+  "id": "hemapath-example-t3-aml",
+  "meta": {
+    "profile": ["https://fhir.eehlss.org/StructureDefinition/hemapath-DiagnosticReport"]
+  },
+  "identifier": [{
+    "system": "https://fhir.eehlss.org/id/hemapath-report",
+    "value": "HMP-LUTH-T3-2026-004567"
+  }],
+  "status": "preliminary",
+  "category": [{
+    "coding": [{
+      "system": "http://terminology.hl7.org/CodeSystem/v2-0074",
+      "code": "HM",
+      "display": "Hematology"
+    }]
+  }],
+  "code": {
+    "coding": [{
+      "system": "http://loinc.org",
+      "code": "11502-2",
+      "display": "Laboratory report"
+    }, {
+      "system": "http://loinc.org",
+      "code": "60572-5",
+      "display": "Bone marrow aspirate morphology interpretation"
+    }]
+  },
+  "subject": {"reference": "Patient/LUTH-PTID-92af01"},
+  "effectiveDateTime": "2026-04-23T14:30:00+01:00",
+  "issued": "2026-04-23T15:48:22+01:00",
+  "performer": [
+    {
+      "reference": "Device/hemapath-t3-luth-v2.0",
+      "display": "HemaPath Interpreter Tier 3 (LUTH) — UNI-v2 + CellViT++ + MedGemma-3-4B"
+    },
+    {
+      "reference": "Practitioner/luth-hematopathologist-001",
+      "display": "Validating hematopathologist (signed out)"
+    }
+  ],
+  "result": [
+    {"reference": "Observation/bma-differential-004567"},
+    {"reference": "Observation/blast-percent-004567"},
+    {"reference": "Observation/auer-rods-present-004567"},
+    {"reference": "Observation/flow-cytometry-result-004567"},
+    {"reference": "Observation/ngs-variants-004567"}
+  ],
+  "specimen": [
+    {"reference": "Specimen/bma-004567", "display": "Bone marrow aspirate, posterior iliac crest"},
+    {"reference": "Specimen/trephine-004567", "display": "Bone marrow trephine biopsy"}
+  ],
+  "conclusion": "BONE MARROW ASPIRATE AND TREPHINE — AI-assisted interpretation (HemaPath Tier 3 · LUTH · signed out). Hypercellular marrow (90% cellularity) with near-total replacement by medium-large blasts exhibiting high N:C ratio, fine chromatin, and occasional Auer rods. Blast count 62% on 500-cell differential. Myeloid lineage dysplasia in residual granulocytes (hypogranulation, pseudo-Pelger-Huet). Erythroid and megakaryocytic lineages markedly reduced. Integrated with flow cytometry (CD34+, CD117+, MPO+, HLA-DR+, CD13+, CD33+) and NGS findings (NPM1 c.860_863dup; FLT3-ITD negative). Diagnosis: ACUTE MYELOID LEUKAEMIA WITH MUTATED NPM1 (WHO 2022 / ICC 2022). Favourable genetic risk in the absence of FLT3-ITD. Cytogenetics and full NGS panel pending.",
+  "conclusionCode": [
+    {
+      "coding": [{
+        "system": "http://snomed.info/sct",
+        "code": "706870000",
+        "display": "Acute myeloid leukemia with mutated NPM1"
+      }, {
+        "system": "https://fhir.eehlss.org/CodeSystem/who2022-hematolymphoid",
+        "code": "AML-NPM1-mut",
+        "display": "AML with mutated NPM1 (WHO 2022)"
+      }, {
+        "system": "https://fhir.eehlss.org/CodeSystem/icc2022-hematolymphoid",
+        "code": "AML-NPM1",
+        "display": "AML with mutated NPM1 (ICC 2022)"
+      }]
+    }
+  ],
+  "extension": [
+    {
+      "url": "https://fhir.eehlss.org/StructureDefinition/hemapath-tier",
+      "valueInteger": 3
+    },
+    {
+      "url": "https://fhir.eehlss.org/StructureDefinition/hemapath-ai-confidence",
+      "extension": [
+        {"url": "score", "valueDecimal": 0.94},
+        {"url": "calibrationBin", "valueCode": "high"},
+        {"url": "modelVersion", "valueString": "trident-uni_v2+cellvit_pp+medgemma3_4b@2.0.0"}
+      ]
+    },
+    {
+      "url": "https://fhir.eehlss.org/StructureDefinition/hemapath-qc-status",
+      "extension": [
+        {"url": "status", "valueCode": "pass"},
+        {"url": "slideCount", "valueInteger": 4},
+        {"url": "wsiScanner", "valueString": "Motic EasyScan Pro-6 · 40x"}
+      ]
+    }
+  ]
+}

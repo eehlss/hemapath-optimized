@@ -1,0 +1,109 @@
+{
+  "name": "HemaPath Urgent Alert → WhatsApp",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "urgent",
+        "responseMode": "onReceived",
+        "responseData": "firstEntryJson"
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook: /urgent",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [260, 300]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Build a WhatsApp-safe message\nconst p = $input.first().json;\n\nconst tier = p.tier || 2;\nconst caseId = p.case_id || 'N/A';\nconst flag  = p.urgent_flag || 'UNKNOWN';\nconst site  = p.site || 'Unknown site';\nconst specimen = p.specimen_type || 'specimen';\n\nlet body = `⚠ HEMAPATH URGENT ALERT (Tier ${tier})\\n`;\nbody += `Site: ${site}\\n`;\nbody += `Case: ${caseId}\\n`;\nbody += `Specimen: ${specimen}\\n`;\nbody += `Flag: ${flag}\\n\\n`;\n\nswitch(flag) {\n  case 'APL_SUSPECTED':\n    body += '⚠ Possible APL. DO NOT START anthracycline.\\nSend emergency FISH for PML::RARA. Start ATRA empirically per institutional protocol.';\n    break;\n  case 'BLAST_CRISIS':\n    body += 'Blasts >=20%. Contact on-call haematology immediately. Order karyotype + NGS panel.';\n    break;\n  case 'SEVERE_MALARIA':\n    body += 'Severe P. falciparum morphology. Consider IV artesunate per WHO severe-malaria protocol.';\n    break;\n  case 'HLH_PATTERN':\n    body += 'Haemophagocytosis noted. Check HScore. Order ferritin / sIL-2R / triglycerides / fibrinogen.';\n    break;\n  case 'TMA_TTP':\n    body += 'Schistocytes >2/HPF + thrombocytopenia. Calculate PLASMIC score. Consider plasma exchange if PLASMIC >=6.';\n    break;\n  case 'SEVERE_ANAEMIA':\n    body += 'Estimated Hb <5 g/dL. Transfusion triage. Identify cause.';\n    break;\n  default:\n    body += 'Review the full report immediately.';\n}\n\nbody += `\\n\\nReport link (clinician portal): ${p.report_url || 'available via LIS'}`;\nbody += `\\nPatient ID: REDACTED (see LIS)`;\n\nreturn {json: {message: body, recipients: (p.recipients || process.env.ONCALL_WHATSAPP_NUMBERS || '').split(',').filter(Boolean)}};"
+      },
+      "id": "build-message",
+      "name": "Build Message",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [500, 300]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "split-recipients",
+      "name": "Split Recipients",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [740, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "whatsAppApi",
+        "resource": "message",
+        "operation": "send",
+        "phoneNumberId": "={{ $env.WHATSAPP_BUSINESS_PHONE_ID }}",
+        "recipientPhoneNumber": "={{ $json.recipients[0] }}",
+        "textBody": "={{ $json.message }}"
+      },
+      "id": "whatsapp-send",
+      "name": "WhatsApp Send",
+      "type": "n8n-nodes-base.whatsApp",
+      "typeVersion": 1,
+      "position": [980, 300],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "functionCode": "// Log the delivery (for audit)\nconst status = $input.first().json.error ? 'failed' : 'sent';\nreturn {json: {\n  timestamp: new Date().toISOString(),\n  case_id: $('Webhook: /urgent').first().json.case_id,\n  flag: $('Webhook: /urgent').first().json.urgent_flag,\n  delivery_status: status,\n  recipient: $json.recipients && $json.recipients[0]\n}};"
+      },
+      "id": "audit-log",
+      "name": "Audit Log",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [1220, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.FHIR_SERVER_URL }}/Communication",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {"name": "Content-Type", "value": "application/fhir+json"}
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {"name": "resourceType", "value": "Communication"},
+            {"name": "status", "value": "completed"},
+            {"name": "category[0].coding[0].system", "value": "http://terminology.hl7.org/CodeSystem/communication-category"},
+            {"name": "category[0].coding[0].code", "value": "alert"},
+            {"name": "subject.reference", "value": "={{ 'Patient/' + $('Webhook: /urgent').first().json.patient_id }}"},
+            {"name": "sent", "value": "={{ $now.toISO() }}"},
+            {"name": "payload[0].contentString", "value": "={{ $json.message }}"}
+          ]
+        }
+      },
+      "id": "fhir-communication",
+      "name": "FHIR Communication Log",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1460, 300],
+      "continueOnFail": true
+    }
+  ],
+  "connections": {
+    "Webhook: /urgent": {"main": [[{"node": "Build Message", "type": "main", "index": 0}]]},
+    "Build Message": {"main": [[{"node": "Split Recipients", "type": "main", "index": 0}]]},
+    "Split Recipients": {"main": [[{"node": "WhatsApp Send", "type": "main", "index": 0}]]},
+    "WhatsApp Send": {"main": [[{"node": "Audit Log", "type": "main", "index": 0}]]},
+    "Audit Log": {"main": [[{"node": "FHIR Communication Log", "type": "main", "index": 0}]]}
+  },
+  "active": true,
+  "settings": {"executionOrder": "v1"},
+  "versionId": "hemapath-v2.0",
+  "meta": {"description": "Dispatches HemaPath urgent flags (APL, blast crisis, severe malaria, HLH, TMA, severe anaemia) via WhatsApp Business API to on-call haematologists. Also logs as FHIR Communication resource."},
+  "pinData": {},
+  "tags": ["hemapath", "tier2", "urgent-alert"]
+}

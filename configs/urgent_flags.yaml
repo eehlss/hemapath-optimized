@@ -1,0 +1,136 @@
+# ============================================================
+# HemaPath Interpreter v2.0 — Urgent Flag Thresholds
+# ============================================================
+# These thresholds are consumed by ALL tiers (1-4).
+# Tier 1 evaluates flags on-device; Tier 2-4 do so server-side.
+# Any flag firing triggers the n8n WhatsApp workflow + FHIR
+# Communication resource + LIS urgent-result notification.
+# ============================================================
+
+urgent_flags:
+
+  apl_suspected:
+    description: >
+      Acute promyelocytic leukaemia pattern — medical emergency.
+      Every minute ATRA is delayed increases risk of fatal DIC.
+    severity: critical
+    escalate_to: [tier3_hub, oncall_hematologist]
+    criteria:
+      any_of:
+        - feature: abnormal_promyelocytes_fraction
+          operator: ">="
+          value: 0.20
+        - feature: faggot_cells_per_100hpf
+          operator: ">="
+          value: 1
+        - feature: bilobed_promyelocytes_present
+          value: true
+    confidence_minimum: 0.55
+    action_message: >
+      APL suspected on AI screen. Start ATRA empirically, check coagulation,
+      transfuse cryoprecipitate/FFP/platelets to correct DIC, confirm with
+      PML::RARA by PCR/FISH. Do NOT wait for confirmation.
+
+  blast_crisis:
+    description: Circulating blast count ≥20% — leukaemia with high tumour burden.
+    severity: critical
+    escalate_to: [tier3_hub, oncall_hematologist]
+    criteria:
+      feature: blast_percent
+      operator: ">="
+      value: 20
+    confidence_minimum: 0.65
+    action_message: >
+      Blast crisis on AI screen (blasts ≥20%). Confirm with manual review.
+      Urgent flow cytometry + cytogenetics. Monitor for TLS — start allopurinol +
+      hyperhydration. Consider urgent hematology referral.
+
+  severe_malaria:
+    description: High P. falciparum parasitaemia — WHO severe-malaria criterion.
+    severity: critical
+    escalate_to: [oncall_clinician, whatsapp_moh]
+    criteria:
+      all_of:
+        - feature: p_falciparum_detected
+          value: true
+        - feature: parasitaemia_percent
+          operator: ">="
+          value: 2.0
+    confidence_minimum: 0.70
+    action_message: >
+      P. falciparum parasitaemia ≥2% detected. Start IV artesunate per WHO protocol.
+      Assess for organ dysfunction (consciousness, renal, respiratory, haemolysis).
+      Admit — NOT for outpatient management.
+
+  severe_anaemia:
+    description: Critical anaemia requiring urgent transfusion assessment.
+    severity: high
+    escalate_to: [oncall_clinician]
+    criteria:
+      any_of:
+        - feature: rbc_density_per_hpf_100x
+          operator: "<="
+          value: 20           # visual surrogate for Hb <5 g/dL
+        - feature: mcv_flag
+          value: very_low
+        - feature: polychromasia_grade
+          operator: ">="
+          value: 3            # marked polychromasia
+    confidence_minimum: 0.60
+    action_message: >
+      Severe anaemia suspected on AI screen. Correlate with Hb (Sysmex CBC or
+      HemoCue). Arrange cross-match. Investigate cause (haemolysis, bleeding,
+      malaria, haemoglobinopathy).
+
+  tma_ttp_suspected:
+    description: Thrombotic microangiopathy / thrombotic thrombocytopenic purpura.
+    severity: critical
+    escalate_to: [tier3_hub, oncall_hematologist]
+    criteria:
+      all_of:
+        - feature: schistocytes_per_hpf
+          operator: ">="
+          value: 2
+        - feature: platelet_density
+          value: reduced
+    confidence_minimum: 0.55
+    action_message: >
+      TMA/TTP suspected — schistocytes >2/HPF with thrombocytopenia. Urgent
+      ADAMTS13 assay if available. Consider plasma exchange. Do NOT transfuse
+      platelets unless life-threatening bleeding.
+
+  lymphoma_high_grade:
+    description: Starry-sky pattern or medium-large cells with high mitotic rate.
+    severity: high
+    escalate_to: [tier3_hub]
+    criteria:
+      any_of:
+        - feature: starry_sky_pattern
+          value: true
+        - feature: ki67_estimate_percent
+          operator: ">="
+          value: 70
+    confidence_minimum: 0.60
+    action_message: >
+      High-grade B-cell lymphoma pattern on AI screen. Consider Burkitt vs
+      HGBL-MYC/BCL2. Urgent flow, FISH for MYC/BCL2/BCL6, pending histology.
+      Start TLS prophylaxis.
+
+# ============================================================
+# Notification routing by severity
+# ============================================================
+routing:
+  critical:
+    channels: [whatsapp, sms, email, ehr_inbox]
+    ack_required: true
+    ack_timeout_minutes: 15
+    escalation_if_unacked:
+      - tier3_hub_oncall
+      - medical_director
+  high:
+    channels: [whatsapp, ehr_inbox]
+    ack_required: true
+    ack_timeout_minutes: 60
+  medium:
+    channels: [ehr_inbox]
+    ack_required: false

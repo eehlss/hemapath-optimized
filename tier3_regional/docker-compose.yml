@@ -1,0 +1,255 @@
+# =============================================================================
+# HemaPath Tier 3 — Docker Compose (Regional Reference Lab)
+# =============================================================================
+# GPU-enabled stack with TRIDENT + foundation models + CLAM + FL client
+# =============================================================================
+
+version: "3.9"
+
+networks:
+  hemapath-t3:
+    driver: bridge
+
+volumes:
+  pg_t3_data:
+  redis_t3_data:
+  minio_t3_data:
+  model_t3_cache:
+  wsi_archive:
+  timescale_data:
+
+services:
+
+  # --------------------------------------------------------------------------
+  # GPU inference worker — TRIDENT + foundation models
+  # --------------------------------------------------------------------------
+  inference-gpu:
+    build:
+      context: ./inference
+      dockerfile: Dockerfile.cuda124
+    image: eehlss/hemapath-inference:3.0-cuda124
+    container_name: hemapath-t3-inference
+    restart: unless-stopped
+    runtime: nvidia
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility,video
+      - HF_HOME=/opt/hemapath/models/hf
+      - TORCH_HOME=/opt/hemapath/models/torch
+      - TRIDENT_CONFIG=/opt/hemapath/configs/trident_hematology.yaml
+      - CLOUD_VLM_ENABLED=${CLOUD_VLM_ENABLED:-false}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - GOOGLE_VERTEX_API_KEY=${GOOGLE_VERTEX_API_KEY:-}
+    volumes:
+      - model_t3_cache:/opt/hemapath/models
+      - wsi_archive:/data/wsi
+      - ./configs:/opt/hemapath/configs:ro
+    networks: [hemapath-t3]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import torch; assert torch.cuda.is_available()"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # --------------------------------------------------------------------------
+  # API backend
+  # --------------------------------------------------------------------------
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: eehlss/hemapath-backend:3.0
+    container_name: hemapath-t3-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      inference-gpu:
+        condition: service_healthy
+    environment:
+      - HEMAPATH_TIER=3
+      - DATABASE_URL=postgresql://hemapath:${POSTGRES_PASSWORD:-changeme}@postgres:5432/hemapath_t3
+      - REDIS_URL=redis://redis:6379/0
+      - INFERENCE_URL=http://inference-gpu:9000
+      - MINIO_URL=http://minio:9000
+      - FHIR_SERVER_URL=${FHIR_SERVER_URL:-http://hapi-fhir:8080/fhir}
+      - TIER12_ESCALATION_SHARED_SECRET=${TIER12_ESCALATION_SHARED_SECRET}
+      - SITE_NAME=${SITE_NAME:-Tier-3 Hub}
+    volumes:
+      - ./data/cases:/data/cases
+      - ./data/reports:/data/reports
+      - wsi_archive:/data/wsi
+    ports:
+      - "8080:8080"
+    networks: [hemapath-t3]
+
+  # --------------------------------------------------------------------------
+  # Celery workers for async WSI processing
+  # --------------------------------------------------------------------------
+  celery-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: eehlss/hemapath-backend:3.0
+    container_name: hemapath-t3-celery
+    restart: unless-stopped
+    depends_on: [backend, redis, inference-gpu]
+    command: celery -A hemapath_backend worker -l info -Q wsi,heavy,default --concurrency=2
+    environment:
+      - DATABASE_URL=postgresql://hemapath:${POSTGRES_PASSWORD:-changeme}@postgres:5432/hemapath_t3
+      - REDIS_URL=redis://redis:6379/0
+      - INFERENCE_URL=http://inference-gpu:9000
+    volumes:
+      - ./data/cases:/data/cases
+      - wsi_archive:/data/wsi
+    networks: [hemapath-t3]
+
+  # --------------------------------------------------------------------------
+  # Frontend — Nuxt 3 + OpenSeadragon WSI viewer
+  # --------------------------------------------------------------------------
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    image: eehlss/hemapath-frontend:3.0
+    container_name: hemapath-t3-frontend
+    restart: unless-stopped
+    depends_on: [backend]
+    ports:
+      - "8081:80"
+    networks: [hemapath-t3]
+    environment:
+      - NUXT_PUBLIC_API_BASE=http://backend:8080
+      - NUXT_PUBLIC_WSI_VIEWER=openseadragon
+
+  # --------------------------------------------------------------------------
+  # Postgres + TimescaleDB (for FL telemetry timeseries)
+  # --------------------------------------------------------------------------
+  postgres:
+    image: timescale/timescaledb:latest-pg16
+    container_name: hemapath-t3-postgres
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=hemapath
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-changeme}
+      - POSTGRES_DB=hemapath_t3
+    volumes:
+      - pg_t3_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hemapath"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [hemapath-t3]
+
+  # --------------------------------------------------------------------------
+  # Redis
+  # --------------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    container_name: hemapath-t3-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes --maxmemory 4gb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_t3_data:/data
+    networks: [hemapath-t3]
+
+  # --------------------------------------------------------------------------
+  # MinIO — WSI tile store + case artefacts
+  # --------------------------------------------------------------------------
+  minio:
+    image: minio/minio:latest
+    container_name: hemapath-t3-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      - MINIO_ROOT_USER=${MINIO_ROOT_USER:-hemapath}
+      - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD:-changeme123}
+    volumes:
+      - minio_t3_data:/data
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    networks: [hemapath-t3]
+
+  # --------------------------------------------------------------------------
+  # FHIR-lite server (HAPI FHIR R4) — optional
+  # --------------------------------------------------------------------------
+  hapi-fhir:
+    image: hapiproject/hapi:latest
+    container_name: hemapath-t3-hapi-fhir
+    restart: unless-stopped
+    environment:
+      - spring.datasource.url=jdbc:postgresql://postgres:5432/hapi_t3
+      - spring.datasource.username=hemapath
+      - spring.datasource.password=${POSTGRES_PASSWORD:-changeme}
+      - spring.datasource.driverClassName=org.postgresql.Driver
+      - hapi.fhir.fhir_version=R4
+    ports:
+      - "8090:8080"
+    networks: [hemapath-t3]
+    profiles: [fhir]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # --------------------------------------------------------------------------
+  # Flower FL client — participates in federated-learning rounds
+  # --------------------------------------------------------------------------
+  fl-client:
+    build:
+      context: ./fl_client
+      dockerfile: Dockerfile
+    image: eehlss/hemapath-fl-client:3.0
+    container_name: hemapath-t3-fl-client
+    restart: unless-stopped
+    depends_on: [inference-gpu]
+    runtime: nvidia
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - FL_COORDINATOR_URL=${FL_COORDINATOR_URL:-kamc-anchor.eehlss.org:8443}
+      - SITE_ID=${SITE_ID:-t3-luth-01}
+      - LORA_RANK=16                  # FedPerLoRA-Health default
+    volumes:
+      - model_t3_cache:/opt/hemapath/models
+      - ./fl_client/local_data:/data
+    networks: [hemapath-t3]
+    profiles: [fl]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  # --------------------------------------------------------------------------
+  # n8n — telepathology escalation workflows + urgent alerts
+  # --------------------------------------------------------------------------
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: hemapath-t3-n8n
+    restart: unless-stopped
+    environment:
+      - N8N_HOST=${N8N_HOST:-localhost}
+      - N8N_PORT=5678
+      - WEBHOOK_URL=http://n8n:5678/
+      - TZ=${TZ:-Africa/Lagos}
+      - N8N_BASIC_AUTH_ACTIVE=true
+      - N8N_BASIC_AUTH_USER=${N8N_USER:-admin}
+      - N8N_BASIC_AUTH_PASSWORD=${N8N_PASSWORD:-changeme}
+    volumes:
+      - ./n8n/data:/home/node/.n8n
+      - ./n8n/workflows:/workflows
+    ports:
+      - "5678:5678"
+    networks: [hemapath-t3]

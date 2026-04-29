@@ -1,0 +1,159 @@
+# =============================================================================
+# TRIDENT Configuration — Hematology / Haemato-oncology
+# For HemaPath Tier 3 Regional Reference Lab
+# =============================================================================
+#
+# Based on TRIDENT v1.x (Mahmood Lab, Apr 2025) — the modern CLAM successor.
+# Supports 25+ foundation models; this config selects the hematology-optimal set.
+# =============================================================================
+
+version: "1.0"
+pipeline_name: "hemapath-tier3-hematology"
+
+# ---- WSI input ---------------------------------------------------------------
+input:
+  search_nested: true                    # scan subdirectories of wsi_dir
+  supported_formats:
+    - .svs                               # Aperio
+    - .ndpi                              # Hamamatsu
+    - .mrxs                              # 3DHISTECH
+    - .scn                               # Leica
+    - .tiff                              # Generic pyramid TIFF
+    - .dcm                               # DICOM WSI
+    - .vsi                               # Olympus
+    - .bif                               # Ventana
+
+# ---- Tissue segmentation -----------------------------------------------------
+tissue_segmentation:
+  method: deeplabv3                      # TRIDENT default; more robust than Otsu
+  model: coco_pretrained
+  min_tissue_area_um2: 200000            # filter tiny fragments
+  include_ink_artefact_rejection: true
+  include_penmark_rejection: true
+
+# ---- Patching ----------------------------------------------------------------
+patching:
+  magnification: 20                      # 20× default for hematology
+  patch_size: 256
+  overlap_fraction: 0.0
+  edge_handling: pad
+  coords_only_first_pass: true           # memory-efficient for large WSIs
+
+# ---- Patch-level foundation models (hematology-tuned selection) --------------
+patch_encoders:
+
+  # Primary (for trephine / lymph node tissue sections)
+  primary:
+    name: uni_v2
+    source: huggingface
+    repo: MahmoodLab/UNI2-h
+    embedding_dim: 1536
+    input_size: 224
+    gated: true                          # requires HF token with access
+    rationale: >
+      UNI-v2 is the best general-purpose pathology encoder as of 2025,
+      trained on 100M+ tiles. Excellent for trephine and LN histology.
+
+  # Vision-language (for zero-shot classification + text retrieval)
+  vlm:
+    name: conch_v1_5
+    source: huggingface
+    repo: MahmoodLab/CONCHv1.5
+    embedding_dim: 768
+    input_size: 224
+    rationale: >
+      CONCH-v1.5 provides vision-language alignment. Used for zero-shot
+      rare-lymphoma retrieval and text-prompted classification.
+
+  # Hematology-specific (for PBF/BMA single cells)
+  hematology:
+    name: dinobloom_g
+    source: zenodo
+    url: https://zenodo.org/record/DINOBLOOM_G_RECORD/files/DinoBloom-G.pt
+    embedding_dim: 1024
+    input_size: 224
+    rationale: >
+      DINOBloom-G is the hematology-specific foundation model (1.1B params),
+      trained on 380k+ WBC images. Best for single-cell PBF/BMA tasks.
+
+  # RBC specialist
+  rbc:
+    name: reddino_b
+    source: eehlss_mirror
+    url: https://models.eehlss.org/tier3/reddino_b_full.safetensors
+    embedding_dim: 768
+    input_size: 128
+    rationale: >
+      RedDino is RBC-specific. Used when RBC morphology grading is the
+      primary task (thalassemia, SCD, AIHA, TMA triage).
+
+# ---- Slide-level foundation models -------------------------------------------
+slide_encoders:
+
+  primary:
+    name: titan
+    source: huggingface
+    repo: MahmoodLab/TITAN
+    patch_encoder_required: conch_v1_5
+    rationale: >
+      TITAN is a multimodal slide foundation model (Nature Medicine 2025).
+      Enables zero-shot rare-disease retrieval and report generation
+      without requiring labelled data. Excellent fallback for rare
+      lymphomas encountered in LMIC settings.
+
+  # Alternative slide encoders (available but not default)
+  alternatives:
+    - threads                            # fast slide-level fingerprinting
+    - gigapath                           # Microsoft slide encoder
+    - prism                              # WSI Perceiver + DINOv2
+
+# ---- MIL (Multiple Instance Learning) ---------------------------------------
+mil:
+  framework: clam                        # Data-Efficient MIL from Mahmood Lab
+  variants_enabled:
+    - abmil                              # Attention-based MIL
+    - clam_sb                            # CLAM Single-Branch
+    - clam_mb                            # CLAM Multi-Branch
+  tasks:
+    - aml_subtyping_mil                  # DINOBloom features → AML WHO 2022 class
+    - lymphoma_classification_mil        # UNI-v2 features → WHO 2022 lymphoma
+    - mds_risk_stratification            # IPSS-R equivalent from morphology
+
+# ---- Nuclei segmentation -----------------------------------------------------
+nuclei:
+  primary:
+    model: cellvit_plus_plus
+    variant: sam_h                       # CellViT-SAM-H — SOTA on PanNuke
+    classes: 5                           # neoplastic, inflammatory, connective, epithelial, dead
+
+  fast_mode:                             # for high-throughput or legacy GPUs
+    model: hovernext
+    rationale: 5× faster than CellViT, 17× faster than HoVer-Net
+
+# ---- Stain normalisation -----------------------------------------------------
+stain_norm:
+  method: macenko                        # stable, widely-used for H&E
+  reference_slide: /opt/hemapath/reference/bm_trephine_reference.tiff
+  apply_to: [trephine, lymph_node]       # never apply to Giemsa PBF/BMA
+
+# ---- Output ------------------------------------------------------------------
+output:
+  embeddings_format: h5                  # standard TRIDENT output
+  heatmaps: true                         # generate attention heatmaps (CLAM)
+  thumbnail: true                        # overview image for UI
+  save_coords: true                      # patch coordinates in .h5
+  fhir_integration: true                 # emit DiagnosticReport
+
+# ---- Performance -------------------------------------------------------------
+performance:
+  batch_size: 64                         # tuned for RTX PRO 4000 (20 GB)
+  num_workers: 8
+  use_fp16: true
+  torch_compile: true                    # PyTorch 2.x compile for +30% throughput
+
+# ---- Caching -----------------------------------------------------------------
+cache:
+  patch_cache_dir: /data/cache/patches
+  embedding_cache_dir: /data/cache/embeddings
+  max_cache_size_gb: 500
+  eviction_policy: lru
