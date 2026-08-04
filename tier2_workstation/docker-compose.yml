@@ -1,6 +1,7 @@
 # =============================================================================
 # HemaPath Tier 2 — Docker Compose Stack
 # Secondary Hospital Workstation (Jetson Orin Nano or x86 workstation)
+# Also supports: Intel Arc B580 dev/edge via OpenVINO GPU plugin
 # =============================================================================
 #
 # Services:
@@ -10,6 +11,10 @@
 #   - redis:      Inference queue + session cache
 #   - minio:      Optional S3-compatible image store (toggle with profile 'storage')
 #   - n8n:        Workflow automation (WhatsApp urgent alerts)
+#
+# Intel Arc B580 quick-start:
+#   cp .env.arc-b580.example .env   # review and edit passwords
+#   docker compose up -d
 #
 # Start:  docker compose up -d
 # Stop:   docker compose down
@@ -63,7 +68,14 @@ services:
     ports:
       - "8080:8080"
     networks: [hemapath]
-    runtime: ${DOCKER_RUNTIME:-runc}   # set to 'nvidia' on Jetson
+    runtime: ${DOCKER_RUNTIME:-runc}   # 'nvidia' on Jetson; 'runc' on Intel Arc
+    # Intel Arc B580: pass DRI device for OpenVINO GPU plugin
+    # Host user must be in 'render' and 'video' groups (setup-dev-env.sh handles this)
+    devices:
+      - "/dev/dri:/dev/dri"
+    group_add:
+      - "render"
+      - "video"
     deploy:
       resources:
         limits:

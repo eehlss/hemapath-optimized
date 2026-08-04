@@ -16,8 +16,19 @@ echo
 ARCH=$(uname -m)
 OS=$(. /etc/os-release && echo "${NAME}")
 IS_JETSON=0
+IS_INTEL_ARC=0
+
 if [ -f /etc/nv_tegra_release ]; then
   IS_JETSON=1
+fi
+
+# Detect Intel Arc / Xe GPU presence
+if lspci 2>/dev/null | grep -qi "intel.*arc\|intel.*xe\|intel.*battlemage\|intel.*alchemist"; then
+  IS_INTEL_ARC=1
+elif ls /dev/dri/renderD* 2>/dev/null | xargs -I{} sh -c \
+    'cat /sys/class/drm/$(basename $(readlink -f {})/../..)/device/vendor 2>/dev/null' \
+    | grep -q "0x8086"; then
+  IS_INTEL_ARC=1
 fi
 
 echo "[INFO] Platform: ${OS} (${ARCH})"
@@ -25,6 +36,9 @@ if [ ${IS_JETSON} -eq 1 ]; then
   echo "[INFO] Detected NVIDIA Jetson hardware"
   JETSON_MODEL=$(cat /proc/device-tree/model 2>/dev/null | tr -d '\0' || echo "Unknown Jetson")
   echo "[INFO] Jetson model: ${JETSON_MODEL}"
+fi
+if [ ${IS_INTEL_ARC} -eq 1 ]; then
+  echo "[INFO] Detected Intel Arc / Xe GPU — will configure OpenVINO GPU plugin"
 fi
 echo
 
@@ -49,7 +63,7 @@ if ! docker compose version &> /dev/null; then
   sudo apt install -y docker-compose-plugin
 fi
 
-# --- 2. NVIDIA container toolkit on Jetson ----------------------------------
+# --- 2. GPU runtime setup ----------------------------------------------------
 if [ ${IS_JETSON} -eq 1 ]; then
   echo "[2/7] Installing NVIDIA container toolkit for Jetson..."
   if ! dpkg -l | grep -q nvidia-container-toolkit; then
@@ -57,15 +71,43 @@ if [ ${IS_JETSON} -eq 1 ]; then
     sudo nvidia-ctk runtime configure --runtime=docker
     sudo systemctl restart docker
   fi
+elif [ ${IS_INTEL_ARC} -eq 1 ]; then
+  echo "[2/7] Installing Intel GPU compute runtime for Arc B580..."
+  # Intel GPU drivers (OpenCL + Level Zero — needed for OpenVINO GPU plugin)
+  if ! dpkg -l | grep -q intel-opencl-icd; then
+    wget -qO - https://repositories.intel.com/gpu/intel-graphics.key | \
+      sudo gpg --dearmor -o /usr/share/keyrings/intel-graphics.gpg 2>/dev/null || true
+    echo "deb [arch=amd64 signed-by=/usr/share/keyrings/intel-graphics.gpg] \
+https://repositories.intel.com/gpu/ubuntu $(lsb_release -cs) unified" | \
+      sudo tee /etc/apt/sources.list.d/intel-gpu.list >/dev/null
+    sudo apt update -q
+    sudo apt install -y \
+      intel-opencl-icd \
+      intel-level-zero-gpu \
+      level-zero
+    echo "[INFO] Intel Arc GPU drivers installed"
+  fi
+  # Add user to render/video groups for /dev/dri access
+  sudo usermod -aG render "${USER}" 2>/dev/null || true
+  sudo usermod -aG video  "${USER}" 2>/dev/null || true
+  echo "[INFO] User added to render/video groups — re-login required for GPU access"
 else
-  echo "[2/7] Skipping NVIDIA toolkit (not Jetson)"
+  echo "[2/7] Skipping GPU toolkit (no Jetson or Intel Arc detected)"
 fi
 
-# --- 3. Super Mode for Jetson Orin Nano --------------------------------------
+# --- 3. Platform performance tuning ------------------------------------------
 if [ ${IS_JETSON} -eq 1 ]; then
   echo "[3/7] Enabling Super Mode (67 TOPS) on Jetson..."
   sudo nvpmodel -m 2 || echo "[WARN] nvpmodel Super Mode not available on this Jetson"
   sudo jetson_clocks || echo "[WARN] jetson_clocks not available"
+elif [ ${IS_INTEL_ARC} -eq 1 ]; then
+  echo "[3/7] Intel Arc B580 performance hints..."
+  # Enable persistent GPU clocks if intel-gpu-tools is available
+  if command -v intel_gpu_frequency &>/dev/null; then
+    sudo intel_gpu_frequency --max 2>/dev/null || true
+    echo "[INFO] intel_gpu_frequency --max set"
+  fi
+  echo "[INFO] No platform-specific power tuning needed (consumer GPU)"
 fi
 
 # --- 4. Clone HemaPath Tier 2 repo -------------------------------------------
@@ -87,12 +129,23 @@ bash scripts/fetch_models_tier2.sh
 # --- 6. Environment configuration --------------------------------------------
 echo "[6/7] Configuring environment..."
 if [ ! -f .env ]; then
-  cp .env.example .env
+  # Use Intel Arc template if available, otherwise fall back to generic example
+  if [ ${IS_INTEL_ARC} -eq 1 ] && [ -f .env.arc-b580.example ]; then
+    cp .env.arc-b580.example .env
+    echo "[INFO] Copied Intel Arc B580 .env template"
+  elif [ -f .env.example ]; then
+    cp .env.example .env
+  fi
 
-  # Auto-set DOCKER_RUNTIME based on platform
+  # Auto-set DOCKER_RUNTIME and GPU device based on platform
   if [ ${IS_JETSON} -eq 1 ]; then
     sed -i 's/^DOCKER_RUNTIME=.*/DOCKER_RUNTIME=nvidia/' .env
     sed -i 's/^LLAMA_CPP_DEVICE=.*/LLAMA_CPP_DEVICE=cuda/' .env
+  elif [ ${IS_INTEL_ARC} -eq 1 ]; then
+    sed -i 's/^DOCKER_RUNTIME=.*/DOCKER_RUNTIME=runc/'    .env
+    sed -i 's/^OPENVINO_DEVICE=.*/OPENVINO_DEVICE=GPU/'   .env
+    sed -i 's/^LLAMA_CPP_DEVICE=.*/LLAMA_CPP_DEVICE=cpu/' .env
+    echo "[INFO] .env configured for Intel Arc B580 (OpenVINO GPU, runc runtime)"
   fi
 
   echo
@@ -155,4 +208,12 @@ echo "  2. Configure n8n WhatsApp credentials (n8n → Credentials → WhatsApp)
 echo "  3. Run a test PBS interpretation to verify end-to-end pipeline"
 echo "  4. Register this workstation with your Tier 3 hub (if applicable)"
 echo
-echo "Support: github.com/EEHLSS/hemapath-tier2/issues"
+if [ ${IS_INTEL_ARC} -eq 1 ]; then
+echo
+echo "Intel Arc B580 specific:"
+echo "  - Verify GPU visible:    python3 -c \"import openvino as ov; print(ov.Core().available_devices)\""
+echo "  - Run validation suite:  python3 $(dirname "$0")/../../scripts/test-arc-b580.py"
+echo "  - If GPU not visible:    Re-login for render/video group membership"
+fi
+echo
+echo "Support: github.com/eehlss/hemapath-optimized/issues"
